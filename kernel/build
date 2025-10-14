@@ -58,7 +58,7 @@ fi
 
 [ -f .config ] || cp "$CADMIUMROOT/kernel/config.$ARCH" .config
 
-make oldconfig LLVM=1
+make olddefconfig LLVM=1
 #make nconfig LLVM=1 # if you want to customize config just uncomment this
 
 echo "Bulding kernel for $ARCH in $(pwd) with $THREADS threads"
