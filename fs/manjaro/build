@@ -1,0 +1,105 @@
+#!/bin/bash
+set -e
+
+CADMIUMROOT="$(dirname $(dirname $(dirname $(realpath $0))))"
+DESTDIR="$1"
+
+. $CADMIUMROOT/config
+
+mkdir -p "$CADMIUMROOT/tmp"
+
+# Fetch latest Manjaro ARM rootfs tarball
+MANJARO_ROOTFS_URL="$(wget -qO- https://api.github.com/repos/manjaro-arm/rootfs/releases/latest \
+  | grep browser_download_url \
+  | grep 'Manjaro-ARM-aarch64-latest.tar.gz' \
+  | cut -d '"' -f 4)"
+
+if [ -z "$MANJARO_ROOTFS_URL" ]; then
+    echo "Error: Could not find latest Manjaro ARM rootfs release URL."
+    exit 1
+fi
+
+echo "Fetching latest Manjaro ARM rootfs from:"
+echo "$MANJARO_ROOTFS_URL"
+
+# Download and extract
+if [ ! -f "$CADMIUMROOT/tmp/manjaro-arm-aarch64.tar.gz" ]; then
+    rm -f "$CADMIUMROOT/tmp/manjaro-arm-aarch64.tar.gz" || true
+    wget -O "$CADMIUMROOT/tmp/manjaro-arm-aarch64.tar.gz" "$MANJARO_ROOTFS_URL"
+fi
+
+tar xfp "$CADMIUMROOT/tmp/manjaro-arm-aarch64.tar.gz" -C "$DESTDIR"
+
+# Adjust pacman config
+sed -i 's/^CheckSpace/#CheckSpace/g' "$DESTDIR/etc/pacman.conf"
+
+# DNS setup
+mkdir -p "$DESTDIR/run/systemd/resolve/"
+echo "nameserver 1.1.1.1" > "$DESTDIR/run/systemd/resolve/resolv.conf"
+
+echo "[*] Bootstrapping Manjaro & Arch keyrings in chroot..."
+
+# 1️⃣ Initialize key database first (creates trustdb + master key)
+$chroot "$DESTDIR" /usr/bin/pacman-key --init
+
+# 2️⃣ Temporarily disable signature checking (only for keyring packages)
+sed -i 's/^SigLevel.*/SigLevel = Never/' "$DESTDIR/etc/pacman.conf"
+
+# 3️⃣ Install both keyring packages (unsigned for now)
+$chroot "$DESTDIR" /usr/bin/pacman -Sy --noconfirm --overwrite '*' manjaro-keyring archlinux-keyring archlinuxarm-keyring || true
+
+# 4️⃣ Restore signature checking
+sed -i 's/^SigLevel.*/SigLevel = Required DatabaseOptional/' "$DESTDIR/etc/pacman.conf"
+
+# 5️⃣ Auto-import and populate all keys (assume yes)
+$chroot "$DESTDIR" bash -c 'yes | pacman-key --populate archlinux archlinuxarm manjaro'
+
+# Explicitly refresh known critical keys
+# Manjaro Build Server
+# Philip Müller
+# Arch Linux ARM Build System
+# Ray Sherwin
+for key in \
+    1F358118A07ACF57 \
+    CAA6A59611C7F07E \
+    77193F152BDBE6A6 \
+    3B94A80E50A477C7;
+do
+    $chroot "$DESTDIR" /usr/bin/pacman-key --recv-keys "$key" || true
+    $chroot "$DESTDIR" /usr/bin/pacman-key --lsign-key "$key" || true
+done
+
+# Refresh database just in case
+$chroot "$DESTDIR" /usr/bin/pacman -Sy --noconfirm
+
+# Install NetworkManager
+$chroot "$DESTDIR" /usr/bin/pacman -Syu --noconfirm networkmanager
+$chroot "$DESTDIR" systemctl enable NetworkManager.service
+
+echo "[*] Installing GNOME environment packages from Manjaro ARM profiles..."
+
+GNOME_PACKS_URL="https://raw.githubusercontent.com/manjaro-pinephone/arm-profiles/refs/heads/master/editions/gnome"
+TMP_PACKAGES_FILE="$CADMIUMROOT/tmp/packages-gnome.txt"
+
+wget -qO "$TMP_PACKAGES_FILE" "$GNOME_PACKS_URL"
+
+if [ ! -s "$TMP_PACKAGES_FILE" ]; then
+    echo "[!] Failed to download package list from $GNOME_PACKS_URL"
+    exit 1
+fi
+
+# Remove full-line and inline comments, empty lines, trim spaces
+PACKAGES=$(sed 's/#.*//g' "$TMP_PACKAGES_FILE" | grep -E -v '^\s*$' | xargs)
+
+# Replace deprecated or unavailable packages
+PACKAGES=$(echo "$PACKAGES" | sed 's/\badw-gtk-theme\b/adw-gtk3/g')
+
+if [ -z "$PACKAGES" ]; then
+    echo "[!] No packages found to install in $TMP_PACKAGES_FILE"
+    exit 1
+fi
+
+echo "[*] Installing $(echo "$PACKAGES" | wc -w) GNOME packages..."
+$chroot "$DESTDIR" /usr/bin/pacman -S --noconfirm $PACKAGES
+
+echo "[✓] GNOME packages installed successfully."

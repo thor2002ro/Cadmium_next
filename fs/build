@@ -11,7 +11,7 @@ source "$CADMIUMROOT/flavor/$FLAV"
 
 mkdir -p "$DESTDIR"
 
-if [ "$ROOTFS" = "arch" ]; then
+if [ "$ROOTFS" = "arch" ] || [ "$ROOTFS" = "manjaro" ]; then
 	export chroot="arch-chroot"
 else
 	export chroot="chroot"
@@ -72,6 +72,12 @@ WantedBy=multi-user.target" > "$DESTDIR/etc/systemd/system/rmtfs-dir.service"
 	echo "cadmium" > "$DESTDIR/etc/hostname"
 	echo "$(date +'%V%y') $ROOTFS $ARCH" > "$CADMIUMROOT/tmp/cached-rootfs-info"
 fi
+
+# 1️⃣ Remove all cached package files
+rm -rf "$DESTDIR/var/cache/pacman/pkg/"*
+
+# 2️⃣ Remove all sync databases
+rm -rf "$DESTDIR/var/lib/pacman/sync/"*
 
 rsync -qaHAXS "$DESTDIR/" "$FINAL_DESTINATION"
 #cp -arx "$DESTDIR/" "$FINAL_DESTINATION"
